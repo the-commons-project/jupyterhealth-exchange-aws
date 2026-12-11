@@ -151,7 +151,7 @@ def test_example_is_every_key_at_its_default():
 
 
 def test_environment_refuses_debug_and_the_stacks_own_variables():
-    for key in ("DEBUG", "SITE_URL", "DB_PASSWORD"):
+    for key in ("DEBUG", "SITE_URL", "DB_PASSWORD", "PGSSLMODE"):
         with pytest.raises(ValidationError) as e:
             sample_config(compute={"environment": {key: "x"}})
         assert key in str(e.value)

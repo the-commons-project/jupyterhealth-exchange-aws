@@ -10,6 +10,7 @@ import pytest
 from aws_cdk import assertions
 from cdk_nag import AwsSolutionsChecks
 
+from jhe_aws.cli.main import bake_definition
 from jhe_aws.images import Images
 from jhe_aws.stacks import Stacks, build_stacks
 
@@ -442,10 +443,29 @@ def web_container(stacks) -> dict:
 def test_the_database_certificate_is_verified_by_default(default):
     _, stacks = default
     env = {e["Name"]: e["Value"] for e in web_container(stacks)["Environment"]}
-    assert env["DB_SSLMODE"] == "verify-full"
-    assert env["DB_SSLROOTCERT"] == "/etc/ssl/certs/db-ca-bundle.pem"
+    assert env["PGSSLMODE"] == "verify-full"
+    assert env["PGSSLROOTCERT"] == "/etc/ssl/certs/db-ca-bundle.pem"
     _, off = synth(sample_config(data={"verify_server_certificate": False}))
-    assert "DB_SSLMODE" not in {e["Name"] for e in web_container(off)["Environment"]}
+    names = {e["Name"] for e in web_container(off)["Environment"]}
+    # Left out, not set empty: libpq refuses an empty PGSSLMODE.
+    assert not names & {"PGSSLMODE", "PGSSLROOTCERT"}
+
+
+def test_the_build_adds_the_bundle_the_tasks_name_on_top_of_an_unchanged_jhe_image(tmp_path):
+    uris = {"web": "1.dkr.ecr.us-east-1.amazonaws.com/web", "mcp": "1.dkr.ecr.us-east-1.amazonaws.com/mcp"}
+    targets = bake_definition(tmp_path / "jhe", tmp_path / "empty", uris, "t", {}, "us-east-1")["target"]
+    assert targets["jhe"]["context"] == str(tmp_path / "jhe")
+    assert not {"tags", "args", "output"} & set(targets["jhe"]), (
+        "JHE's own image: no build arguments, never pushed"
+    )
+    web = targets["web"]
+    assert web["contexts"] == {"jhe": "target:jhe"}
+    assert web["dockerfile-inline"].splitlines() == [
+        "FROM jhe",
+        "ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem "
+        "/etc/ssl/certs/db-ca-bundle.pem",
+    ]
+    assert web["tags"] == [f"{uris['web']}:t"] and targets["mcp"]["tags"] == [f"{uris['mcp']}:t"]
 
 
 def test_no_invite_code_secret_and_a_stop_timeout_for_the_pull(default):

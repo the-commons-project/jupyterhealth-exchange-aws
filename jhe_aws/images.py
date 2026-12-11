@@ -14,6 +14,10 @@ from dataclasses import dataclass
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 PLACEHOLDER_DIGEST = "sha256:" + "0" * 64
 
+# The RDS certificate authorities, which `build` adds to the web image as a layer of its own on
+# top of JHE's, and which the task definitions name in PGSSLROOTCERT.
+RDS_CA_BUNDLE_PATH = "/etc/ssl/certs/db-ca-bundle.pem"
+
 
 @dataclass(frozen=True)
 class Images:

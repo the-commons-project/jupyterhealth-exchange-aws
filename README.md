@@ -131,7 +131,7 @@ not a requirement of JHE.
 | a place to run the web process | ARM64 Fargate service behind an ALB, one task by default | `compute.web` |
 | a scheduler for the sweep and the Open Wearables poll | JHE's own: one always-on Fargate task running `supercronic` on the image's crontab, with the web service's roles and its own spool disk. A roll stops the old task before starting the new one, so no job runs twice | `compute.cron` |
 | migrate, bootstrap and one-off commands before a release | a separate ops task, run by `jhe-deploy` | `ops` |
-| Postgres with TLS | a single RDS Postgres 16 instance with `rds.force_ssl`; the client verifies the server with the RDS CA bundle built into the image | `data`, `data.verify_server_certificate` |
+| Postgres with TLS | a single RDS Postgres 16 instance with `rds.force_ssl`; the client verifies the server against the RDS CA bundle, which `build` adds to the image | `data`, `data.verify_server_certificate` |
 | an S3-compatible bucket for bundles | an S3 bucket, encrypted with the KMS key, reached with the task role and no access keys. It is versioned, and old versions expire after 90 days | `data.bundle_noncurrent_version_days` |
 | writable local disk for the spool | 50 GiB of ephemeral storage per web task, and a 120-second stop timeout so a pull in flight has the longest grace Fargate allows | `compute.web.ephemeral_storage_gib` |
 | outbound HTTPS to any EHR | a NAT gateway or a NAT instance. Calls to Secrets Manager, ECR and CloudWatch also leave through it; only S3 has an endpoint | `network.nat` |
@@ -154,7 +154,7 @@ Every hop that can carry patient data, what encrypts it, and where to see it:
 |---|---|---|
 | Browser, EHR callback, MCP client to the ALB | ACM certificate; HTTPS listener with the TLS 1.3 policy; HTTP redirected | the listener in the console |
 | ALB to the web and MCP containers | TLS terminated in the container (gunicorn and uvicorn serve HTTPS); HTTPS target groups and health checks | the target group's protocol |
-| Tasks to Postgres | `rds.force_ssl` on the parameter group, so the server refuses plaintext; `DB_SSLMODE=verify-full` with the RDS CA bundle built into the image, so the client verifies the server | the parameter group; the task definition's environment |
+| Tasks to Postgres | `rds.force_ssl` on the parameter group, so the server refuses plaintext; `PGSSLMODE=verify-full` with the RDS CA bundle that `build` adds to the image, so the client verifies the server | the parameter group; the task definition's environment |
 | Tasks to S3, Secrets Manager, ECR, CloudWatch | HTTPS endpoints; the buckets deny non-TLS requests | the bucket policies |
 | MCP server to JHE | the public HTTPS URL through the ALB | as the first row |
 | Tasks to EHRs | HTTPS; JHE refuses plain-HTTP EHR endpoints unless `DEBUG` is set, which this repository refuses to set | the `compute.environment` validation |
@@ -292,11 +292,11 @@ Afterwards, `jhe-deploy down` when the environment is idle ([Taking it down](#ta
 - Python 3.12 with [uv](https://docs.astral.sh/uv/), then `uv sync` in this repository.
 - Node 22 or later and the CDK CLI: `npm install -g aws-cdk`. This was exercised with CLI
   2.1148.
-- Docker with buildx. On an x86 Linux host, arm64 builds need QEMU:
+- Docker with buildx 0.19 or later. On an x86 Linux host, arm64 builds need QEMU:
   `docker run --privileged --rm tonistiigi/binfmt --install arm64`. The Docker daemon has to
   be running when the image step starts, about ten minutes into the first deploy.
 - The AWS CLI, logged in to the account as an administrator for the first steps.
-- A checkout of JHE recent enough to have `manage.py bootstrap` and `DB_SSLMODE`.
+- A checkout of JHE recent enough to have `manage.py bootstrap`.
 
 **DNS.** The web host and the MCP host must be the apex of, or inside, a Route 53 hosted zone
 in the account, and that zone must be delegated from its parent on the public internet, or
@@ -371,8 +371,11 @@ which does, in order, and stops at the first failure:
 
 1. **Foundation**: the `network`, `shared` and `data` stacks. Postgres takes about ten
    minutes.
-2. **Images**: `docker buildx build --platform linux/arm64` of the JHE image and the MCP image
-   from the checkout, pushed to the two repositories, and the digests read back. From here on
+2. **Images**: one `docker buildx bake` for linux/arm64 from the checkout. It builds JHE's
+   image from JHE's own Dockerfile, unchanged, and adds the region's RDS CA bundle on top as one
+   more layer (`/etc/ssl/certs/db-ca-bundle.pem`, which `PGSSLROOTCERT` names) to make the web
+   image. Beside it, it builds the MCP image. The two are pushed to the two repositories, and
+   the digests read back. JHE's plain image is only an input and is never pushed. From here on
    the stacks name those digests; a tag never appears in a task definition. The tag each push
    gets, `<commit>[-dirty]-<build time>`, is what `status` and the end of `deploy` print next
    to each digest, and the image's OCI labels (`org.opencontainers.image.revision`, `created`,

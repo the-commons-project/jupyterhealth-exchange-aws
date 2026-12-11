@@ -90,8 +90,9 @@ class DataConfig(Strict):
     # versions expire after this many days. None keeps every version forever, which means a
     # data-deletion request has to purge versions, not only the current object.
     bundle_noncurrent_version_days: int | None = Field(default=90, ge=1)
-    # The JHE image verifies the Postgres server's certificate (DB_SSLMODE=verify-full with the
-    # RDS CA bundle, which `build` puts in the image). Needs a JHE with DB_SSLMODE support.
+    # The tasks verify the Postgres server's certificate: PGSSLMODE=verify-full, and
+    # PGSSLROOTCERT naming the RDS CA bundle, which `build` adds to the image. libpq reads both
+    # from the environment, so any JHE does this. Off, neither is set.
     verify_server_certificate: bool = True
     log_retention_days: int = 30
 
@@ -187,6 +188,8 @@ STACK_ENVIRONMENT = frozenset(
         "DB_NAME",
         "DB_USER",
         "DB_PASSWORD",
+        "PGSSLMODE",  # data.verify_server_certificate owns these two, on or off
+        "PGSSLROOTCERT",
         "SECRET_KEY",
         "PATIENT_ACCESS_SPOOL_DIR",
         "PATIENT_ACCESS_ENCRYPTION_KEYS",

@@ -33,13 +33,14 @@ import re
 import secrets as pysecrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from botocore.exceptions import ProfileNotFound
 
 from jhe_aws.config import ConfigError, EnvironmentConfig, load_config
-from jhe_aws.images import DIGEST, PLACEHOLDER_DIGEST, Images
+from jhe_aws.images import DIGEST, PLACEHOLDER_DIGEST, RDS_CA_BUNDLE_PATH, Images
 from jhe_aws.stacks import ACCESS, FOUNDATION, REPLACEABLE
 
 from .aws import Aws
@@ -321,38 +322,64 @@ def build(aws: Aws, cfg: EnvironmentConfig, jhe_path: Path) -> Images:
     except Fail:
         source = "(no origin remote)"
     # OCI labels: the image carries its own origin, whatever happens to its tag.
-    labels = [
-        f"org.opencontainers.image.revision={full_sha}{'-dirty' if dirty else ''}",
-        f"org.opencontainers.image.created={created:%Y-%m-%dT%H:%M:%SZ}",
-        f"org.opencontainers.image.source={source}",
-    ]
-    digests = {}
-    # The RDS CA bundle for the region, so the JHE image can verify the server's certificate.
-    build_args = {"web": ["--build-arg", f"DB_CA_BUNDLE_URL={rds_ca_bundle_url(cfg.region)}"], "mcp": []}
-    for name, context, uri in (
-        ("web", jhe_path, shared["WebRepositoryUri"]),
-        ("mcp", jhe_path / "mcp_server", shared["McpRepositoryUri"]),
-    ):
+    labels = {
+        "org.opencontainers.image.revision": f"{full_sha}{'-dirty' if dirty else ''}",
+        "org.opencontainers.image.created": f"{created:%Y-%m-%dT%H:%M:%SZ}",
+        "org.opencontainers.image.source": source,
+    }
+    uris = {"web": shared["WebRepositoryUri"], "mcp": shared["McpRepositoryUri"]}
+    with tempfile.TemporaryDirectory(prefix="jhe-build-") as scratch:
+        definition = Path(scratch) / "docker-bake.json"
+        definition.write_text(
+            json.dumps(bake_definition(jhe_path, Path(scratch), uris, tag, labels, cfg.region))
+        )
+        # Bake refuses to read outside the working directory unless told it may (or asks, at a
+        # terminal): both contexts are, the JHE checkout and the scratch directory.
         sh(
             [
                 "docker",
                 "buildx",
-                "build",
-                "--platform",
-                "linux/arm64",
+                "bake",
+                "--file",
+                str(definition),
+                f"--allow=fs.read={jhe_path}",
+                f"--allow=fs.read={scratch}",
                 "--provenance=false",
-                *build_args[name],
-                *(arg for label in labels for arg in ("--label", label)),
-                "-t",
-                f"{uri}:{tag}",
                 "--push",
-                str(context),
             ]
         )
-        repository = uri.split("/", 1)[1]
-        digests[name] = aws.image_digest(repository, tag)
+    digests = {}
+    for name, uri in uris.items():
+        digests[name] = aws.image_digest(uri.split("/", 1)[1], tag)
         say(f"{name}: {uri}:{tag} = {digests[name]}")
     return Images(**digests)
+
+
+def bake_definition(
+    jhe_path: Path, layer_context: Path, uris: dict[str, str], tag: str, labels: dict[str, str], region: str
+) -> dict:
+    """The images as one `docker buildx bake`: JHE's own image, built from its Dockerfile
+    unchanged; the web image, which is that plus the RDS CA bundle; and the MCP server. The
+    JHE image is only an input to the web image, so it is never tagged or pushed. The bundle
+    is a deployment's concern, not JHE's, which is why it is a layer here and not an argument
+    to JHE's Dockerfile; the task definitions point PGSSLROOTCERT at it. The layer's
+    Dockerfile is inline and copies nothing, so `layer_context` is any small directory."""
+    common = {"platforms": ["linux/arm64"], "labels": labels}
+    layer = f"FROM jhe\nADD --chmod=644 {rds_ca_bundle_url(region)} {RDS_CA_BUNDLE_PATH}\n"
+    return {
+        "group": {"default": {"targets": ["web", "mcp"]}},
+        "target": {
+            "jhe": {**common, "context": str(jhe_path)},
+            "web": {
+                **common,
+                "context": str(layer_context),
+                "contexts": {"jhe": "target:jhe"},
+                "dockerfile-inline": layer,
+                "tags": [f"{uris['web']}:{tag}"],
+            },
+            "mcp": {**common, "context": str(jhe_path / "mcp_server"), "tags": [f"{uris['mcp']}:{tag}"]},
+        },
+    }
 
 
 # --- commands ---------------------------------------------------------------------------------
