@@ -41,7 +41,6 @@ rest are plain configuration.
 |---|---|---|---|
 | `SECRET_KEY` | yes | yes | Django's signing key; rotating it invalidates sessions |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | yes | the password | Postgres |
-| `DB_SSLMODE`, `DB_SSLROOTCERT` | | | libpq's TLS mode and CA bundle. Unset, the driver *prefers* TLS and never verifies the server; `verify-full` with the server's CA bundle makes the hop authenticated. The image's build argument `DB_CA_BUNDLE_URL` fetches a bundle to `/etc/ssl/certs/db-ca-bundle.pem` |
 | `SITE_URL` | yes | | the public URL; `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` derive from it unless set |
 | `OIDC_RSA_PRIVATE_KEY` | yes | yes | the key JHE signs its own OIDC tokens with |
 | `PATIENT_ACCESS_ENCRYPTION_KEYS` (or `_FILE`) | for patient access | yes | comma-separated Fernet keys, the first encrypts; EHR tokens and spool keys at rest |
@@ -93,9 +92,17 @@ Settings rows are cached per process for 60 seconds.
 
 Postgres. One role for everything: JHE has no notion of a separate migration credential, so
 whoever runs `migrate` holds the same credential the web process serves with. Require TLS on
-the server and verify it from the client (`DB_SSLMODE`, above). Sessions, tokens and all
-application state live in the database; the web process keeps nothing locally that another
-copy would need.
+the server and verify it from the client.
+
+JHE's settings have nothing for TLS to the database, and need nothing. The Postgres driver's
+libpq reads the standard `PGSSLMODE` and `PGSSLROOTCERT` from the process environment. Unset,
+it *prefers* TLS and never verifies the server. `PGSSLMODE=verify-full`, with `PGSSLROOTCERT`
+naming a file that holds the server's CA bundle, makes the hop authenticated. JHE's image holds
+no such bundle; the deployment supplies it. An empty `PGSSLMODE` is an error ("invalid sslmode
+value"), not the default: leave the variable out instead.
+
+Sessions, tokens and all application state live in the database; the web process keeps
+nothing locally that another copy would need.
 
 ## Object storage
 

@@ -26,12 +26,12 @@ from cdk_nag import NagSuppressions
 from constructs import Construct
 
 from jhe_aws.config import EmailMode, EnvironmentConfig
+from jhe_aws.images import RDS_CA_BUNDLE_PATH
 
 from .data import DATABASE_NAME, DataStack
 from .shared import SharedStack
 
 JHE_PORT = 8000
-DB_CA_BUNDLE_PATH = "/etc/ssl/certs/db-ca-bundle.pem"  # where the JHE image stores DB_CA_BUNDLE_URL
 MCP_PORT = 8401
 CONTAINER_NAME = "jhe"
 
@@ -52,9 +52,11 @@ def jhe_environment(cfg: EnvironmentConfig, data: DataStack) -> dict[str, str]:
         "DB_NAME": DATABASE_NAME,
         "PATIENT_ACCESS_SPOOL_DIR": "/data/patient-access/spool",
     }
+    # libpq reads these from the environment itself; JHE's settings need nothing. Off, they are
+    # left out rather than set empty: an empty PGSSLMODE is an error, not the default.
     if cfg.data.verify_server_certificate:
-        env["DB_SSLMODE"] = "verify-full"
-        env["DB_SSLROOTCERT"] = DB_CA_BUNDLE_PATH
+        env["PGSSLMODE"] = "verify-full"
+        env["PGSSLROOTCERT"] = RDS_CA_BUNDLE_PATH
     if compute.tls_to_tasks.enabled:
         env["JHE_TLS"] = compute.tls_to_tasks.certificate.value
         env["JHE_TLS_CN"] = compute.domain_name
